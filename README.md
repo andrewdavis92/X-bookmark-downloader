@@ -17,7 +17,7 @@ Saves the photos, videos and text of your X (Twitter) bookmarks into one folder 
 
 1. Sign in at [console.x.com](https://console.x.com) **with the X account whose bookmarks you want**, and add some credit. The cheap bookmark rate only applies when the same account owns the app.
 2. Create an app, and open its user authentication settings.
-   - App permissions: **Read**
+   - App permissions: **Read**, or **Read and write** if you want to try [removing saved bookmarks](#older-bookmarks)
    - Type of app: **Web App, Automated App or Bot**
    - Callback URI: `http://127.0.0.1:8000/callback`, exactly like that
    - Website URL: any address you like
