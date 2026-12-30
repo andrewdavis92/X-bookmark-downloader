@@ -12,12 +12,11 @@ import os
 import secrets
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 
-from bookmark_downloader.api.onepassword import OnePasswordError, is_reference, read_secret
 from bookmark_downloader.config import Config
 from bookmark_downloader.utils.logger import get_logger
 
@@ -69,8 +68,6 @@ class XAuth:
         twitter = config["twitter"]
         self._client_id = str(twitter.get("client_id") or "")
         self._client_secret = str(twitter.get("client_secret") or "")
-        self._state_dir = config.get_logs_dir()
-        self._resolved: Dict[str, str] = {}
         self._redirect_uri = twitter["redirect_uri"]
         self._token_url = twitter["api_base_url"].rstrip("/") + "/2/oauth2/token"
         self._http = http or httpx.Client(timeout=twitter["request_timeout"])
@@ -80,24 +77,6 @@ class XAuth:
                 "TWITTER_CLIENT_ID is not set. Copy the OAuth 2.0 Client ID from your app "
                 "in the X developer console."
             )
-
-    def client_credentials(self) -> Tuple[str, str]:
-        """The client ID and secret, fetched from 1Password if they are references.
-
-        Called only when X needs them, so a 1Password outage does not stop a run
-        that still has a valid access token.
-        """
-        values = []
-        for value in (self._client_id, self._client_secret):
-            if is_reference(value):
-                if value not in self._resolved:
-                    try:
-                        self._resolved[value] = read_secret(value, self._state_dir)
-                    except OnePasswordError as e:
-                        raise AuthError(str(e)) from e
-                value = self._resolved[value]
-            values.append(value)
-        return values[0], values[1]
 
     # -- sign-in ---------------------------------------------------------
 
@@ -109,7 +88,7 @@ class XAuth:
         state = secrets.token_urlsafe(24)
         query = urlencode({
             "response_type": "code",
-            "client_id": self.client_credentials()[0],
+            "client_id": self._client_id,
             "redirect_uri": self._redirect_uri,
             "scope": " ".join(SCOPES + ([REMOVAL_SCOPE] if allow_removal else [])),
             "state": state,
@@ -159,14 +138,13 @@ class XAuth:
         self.store.save(data)
 
     def _request_token(self, form: Dict[str, str]) -> Dict[str, Any]:
-        client_id, client_secret = self.client_credentials()
-        if client_secret:
+        if self._client_secret:
             response = self._http.post(
-                self._token_url, data=form, auth=(client_id, client_secret)
+                self._token_url, data=form, auth=(self._client_id, self._client_secret)
             )
         else:
             response = self._http.post(
-                self._token_url, data={**form, "client_id": client_id}
+                self._token_url, data={**form, "client_id": self._client_id}
             )
         if response.status_code >= 500 or response.status_code == 429:
             # Temporary: the saved refresh token is still good

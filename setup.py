@@ -24,7 +24,6 @@ setup(
         "python-dotenv>=1.0.0",
     ],
     extras_require={
-        "onepassword": ["onepassword-sdk>=0.5.0,<1"],
         "dev": [
             "pytest>=7.0.0",
             "pytest-cov>=4.0.0",

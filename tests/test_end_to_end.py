@@ -2,9 +2,7 @@
 
 import json
 import stat
-import sys
 import time
-import types
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -113,72 +111,6 @@ class TestSignIn:
         config.get_token_path().unlink()
         assert not app.download_bookmarks(config)
         assert x.requests == []
-
-
-class TestOnePassword:
-    @pytest.fixture
-    def vault(self, config, monkeypatch):
-        """A stand-in for the 1Password SDK, holding the X app's credentials."""
-        items = {"op://nuc001/x/id": "client", "op://nuc001/x/secret": "secret"}
-        reads = []
-
-        class Client:
-            @classmethod
-            async def authenticate(cls, auth, integration_name, integration_version):
-                if auth != "ops_good":
-                    raise Exception("invalid service account token")
-                client = cls()
-                client.secrets = client
-                return client
-
-            async def resolve(self, reference):
-                reads.append(reference)
-                if reference not in items:
-                    raise Exception("no matching item")
-                return items[reference]
-
-        monkeypatch.setitem(sys.modules, "onepassword", types.SimpleNamespace(Client=Client))
-        monkeypatch.delenv("OP_SERVICE_ACCOUNT_TOKEN", raising=False)
-        config["twitter"]["client_id"] = "op://nuc001/x/id"
-        config["twitter"]["client_secret"] = "op://nuc001/x/secret"
-        (config.get_logs_dir() / "1password-token").write_text("ops_good\n")
-        return types.SimpleNamespace(items=items, reads=reads)
-
-    def _expire(self, config):
-        store = TwitterClient(config).auth.store
-        store.save({**store.load(), "expires_at": 0})
-
-    def test_refreshes_with_credentials_from_1password(self, x, config, vault, tmp_path):
-        self._expire(config)
-        x.add_post("1")
-        assert app.download_bookmarks(config)
-        assert x.counter == 1
-        assert sorted(vault.reads) == ["op://nuc001/x/id", "op://nuc001/x/secret"]
-        kept = [p for p in (tmp_path / "state").iterdir() if p.is_file()]
-        assert all(b'"secret"' not in p.read_bytes() for p in kept)
-
-    def test_not_contacted_while_the_sign_in_is_valid(self, x, config, vault):
-        assert app.download_bookmarks(config)
-        assert vault.reads == []
-
-    @pytest.mark.parametrize("break_it,message", [
-        (lambda c, v: (c.get_logs_dir() / "1password-token").unlink(), "No 1Password service"),
-        (lambda c, v: (c.get_logs_dir() / "1password-token").write_text("x"), "invalid service"),
-        (lambda c, v: v.items.clear(), "no matching item"),
-    ])
-    def test_problems_are_reported_and_keep_the_sign_in(
-        self, x, config, vault, caplog, break_it, message
-    ):
-        break_it(config, vault)
-        assert not app.verify_setup(config)
-        self._expire(config)
-        assert not app.download_bookmarks(config)
-        assert message in caplog.text and x.counter == 0
-
-    def test_token_can_come_from_the_environment(self, config, vault, monkeypatch):
-        (config.get_logs_dir() / "1password-token").unlink()
-        monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "ops_good")
-        assert app.verify_setup(config)
 
 
 class TestDownload:
