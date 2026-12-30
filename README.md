@@ -23,6 +23,17 @@ Saves the photos, videos and text of your X (Twitter) bookmarks into one folder 
    - Website URL: any address you like
 3. Copy the **OAuth 2.0 Client ID** and **Client Secret**. X shows the secret only once. The bearer token and API keys are not used, because X does not allow them to read bookmarks.
 
+## Run on Kubernetes
+
+Every change to `main` publishes `ghcr.io/andrewdavis92/x-bookmark-downloader:1.0.N`. Run it as a single-replica `Deployment` with strategy `Recreate`:
+
+- Supply `TWITTER_CLIENT_ID` and `TWITTER_CLIENT_SECRET` from a `Secret`.
+- Mount a local volume at `/state`, not a network share. It holds the SQLite database and the X sign-in.
+- Mount the NAS and set `BOOKMARK_DOWNLOADER_PATHS_DOWNLOADS_DIRECTORY` to a folder on it.
+- It runs as user 1000, needs a writable `/tmp`, and serves no ports.
+
+Sign in with `kubectl exec -it deploy/NAME -- bookmark-downloader login`, then restart the pod to start the first full download. Until then it only logs that it is not signed in.
+
 ## Run with Docker
 
 The NAS folder must already be mounted on the server.
