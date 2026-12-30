@@ -7,7 +7,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from bookmark_downloader.api.twitter_client import RateLimitError
+from bookmark_downloader.api.twitter_client import AccessError, TwitterAPIError
 from bookmark_downloader.config import Config
 from bookmark_downloader.utils.logger import get_logger
 
@@ -20,10 +20,17 @@ class ErrorCategory(Enum):
     SKIP = "skip"
 
 
+class MediaDownloadError(Exception):
+    """One or more media files of a post could not be downloaded."""
+
+
 def classify_error(exc: Exception) -> ErrorCategory:
     """Classify an exception as RETRIABLE or PERMANENT. Never returns SKIP."""
-    if isinstance(exc, RateLimitError):
+    if isinstance(exc, MediaDownloadError):
         return ErrorCategory.RETRIABLE
+    if isinstance(exc, TwitterAPIError) and not isinstance(exc, AccessError):
+        if exc.status_code in (0, 429) or exc.status_code >= 500:
+            return ErrorCategory.RETRIABLE
     if isinstance(exc, (TimeoutError, ConnectionError)):
         return ErrorCategory.RETRIABLE
     if isinstance(exc, ValueError):

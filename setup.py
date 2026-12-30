@@ -17,7 +17,7 @@ setup(
     package_dir={"": "src"},
     python_requires=">=3.9",
     install_requires=[
-        "tweepy>=4.14.0",
+        "typing-extensions>=4.0.0",
         "yt-dlp>=2024.01.01",
         "httpx>=0.24.0",
         "pyyaml>=6.0",

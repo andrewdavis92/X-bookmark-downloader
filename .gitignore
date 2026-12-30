@@ -218,3 +218,6 @@ state.db
 quarantine/
 downloads/
 *.link
+
+# Docker state folder (contains the X sign-in)
+/state/

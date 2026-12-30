@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 @dataclass
@@ -75,6 +75,13 @@ CREATE TABLE IF NOT EXISTS processing_history (
 );
 """
 
+_SQL_APP_STATE = """
+CREATE TABLE IF NOT EXISTS app_state (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+"""
+
 
 class Database:
     def __init__(self, db_path: Path) -> None:
@@ -98,10 +105,12 @@ class Database:
             self._conn.execute(_SQL_MEDIA_FILES)
             self._conn.execute(_SQL_QUOTED_POSTS)
             self._conn.execute(_SQL_PROCESSING_HISTORY)
-            self._conn.execute("DELETE FROM schema_version")
-            self._conn.execute(
-                "INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,)
-            )
+        if from_version < 2:
+            self._conn.execute(_SQL_APP_STATE)
+        self._conn.execute("DELETE FROM schema_version")
+        self._conn.execute(
+            "INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,)
+        )
 
     def _bookmark_exists(self, tweet_id: str) -> bool:
         cursor = self._conn.execute(
@@ -164,6 +173,22 @@ class StateManager:
     def is_already_processed(self, tweet_id: str) -> bool:
         bookmark = self._db._get_bookmark(tweet_id)
         return bookmark is not None and bookmark["status"] == "success"
+
+    def is_known(self, tweet_id: str) -> bool:
+        """True once a post was handled, whether it was saved or quarantined."""
+        return self._db._bookmark_exists(tweet_id)
+
+    def get_app_state(self, key: str) -> Optional[str]:
+        row = self._db._conn.execute(
+            "SELECT value FROM app_state WHERE key = ?", (key,)
+        ).fetchone()
+        return row["value"] if row else None
+
+    def set_app_state(self, key: str, value: str) -> None:
+        self._db._conn.execute(
+            "INSERT OR REPLACE INTO app_state (key, value) VALUES (?, ?)", (key, value)
+        )
+        self._db._conn.commit()
 
     def mark_processed(
         self,
@@ -229,13 +254,15 @@ class StateManager:
         )
         self._db._log_history(tweet_id, "quarantined", error)
 
-    def get_quarantined_bookmarks(self, limit: int = 100) -> List[Dict]:
+    def get_quarantined_bookmarks(
+        self, limit: int = 100, max_retries: Optional[int] = None
+    ) -> List[Dict]:
         cursor = self._db._conn.execute(
             """SELECT * FROM bookmarks
-               WHERE status = 'quarantined'
-               ORDER BY updated_at DESC
+               WHERE status = 'quarantined' AND (? IS NULL OR retry_count < ?)
+               ORDER BY updated_at ASC
                LIMIT ?""",
-            (limit,),
+            (max_retries, max_retries, limit),
         )
         return [dict(row) for row in cursor.fetchall()]
 

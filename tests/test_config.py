@@ -26,7 +26,6 @@ class TestConfigDefaults:
         assert defaults["twitter"]["request_timeout"] == 30
         assert defaults["download"]["max_workers"] == 4
         assert defaults["logging"]["level"] == "INFO"
-        assert defaults["state_management"]["tracking_method"] == "local_logging"
 
 
 class TestConfigYAMLLoading:
@@ -40,7 +39,7 @@ class TestConfigYAMLLoading:
             os.chdir(sample_config_yaml.parent)
             config = Config(str(sample_config_yaml))
 
-            assert config["twitter"]["bearer_token"] == "test_bearer_token_123"
+            assert config["twitter"]["client_id"] == "test_client_123"
             assert config["download"]["max_workers"] == 4
             assert config["logging"]["level"] == "INFO"
         finally:
@@ -51,7 +50,7 @@ class TestConfigYAMLLoading:
         config_file = temp_dir / "config.yaml"
         config_file.write_text("""
 twitter:
-  bearer_token: custom_token
+  client_id: custom_token
 download:
   max_workers: 8
 """)
@@ -62,7 +61,7 @@ download:
             config = Config(str(config_file))
 
             assert config["download"]["max_workers"] == 8
-            assert config["twitter"]["bearer_token"] == "custom_token"
+            assert config["twitter"]["client_id"] == "custom_token"
             # Other defaults should remain
             assert config["logging"]["level"] == "INFO"
         finally:
@@ -78,7 +77,7 @@ class TestConfigEnvironmentVariables:
         try:
             os.chdir(sample_config_yaml.parent)
             os.environ["BOOKMARK_DOWNLOADER_DOWNLOAD_MAX_WORKERS"] = "16"
-            os.environ["TWITTER_BEARER_TOKEN"] = "test_token"
+            os.environ["TWITTER_CLIENT_ID"] = "test_token"
 
             config = Config(str(sample_config_yaml))
 
@@ -87,16 +86,16 @@ class TestConfigEnvironmentVariables:
             os.chdir(original_cwd)
 
     def test_env_var_direct_twitter_token(self, clean_env):
-        """Test TWITTER_BEARER_TOKEN environment variable."""
-        os.environ["TWITTER_BEARER_TOKEN"] = "direct_env_token"
+        """Test TWITTER_CLIENT_ID environment variable."""
+        os.environ["TWITTER_CLIENT_ID"] = "direct_env_token"
 
         config = Config()
 
-        assert config["twitter"]["bearer_token"] == "direct_env_token"
+        assert config["twitter"]["client_id"] == "direct_env_token"
 
     def test_env_var_type_conversion(self, clean_env):
         """Test type conversion for environment variables."""
-        os.environ["TWITTER_BEARER_TOKEN"] = "token"
+        os.environ["TWITTER_CLIENT_ID"] = "token"
         os.environ["BOOKMARK_DOWNLOADER_DOWNLOAD_MAX_WORKERS"] = "4"
         os.environ["BOOKMARK_DOWNLOADER_PROCESSING_FOLLOW_QUOTES"] = "false"
 
@@ -113,7 +112,7 @@ class TestConfigEnvironmentVariables:
         try:
             os.chdir(sample_config_yaml.parent)
             os.environ["BOOKMARK_DOWNLOADER_DOWNLOAD_MAX_WORKERS"] = "99"
-            os.environ["TWITTER_BEARER_TOKEN"] = "test_token"
+            os.environ["TWITTER_CLIENT_ID"] = "test_token"
 
             config = Config(str(sample_config_yaml))
 
@@ -128,7 +127,7 @@ class TestPathResolution:
 
     def test_expand_home_path(self, clean_env):
         """Test ~ expansion for home directory."""
-        os.environ["TWITTER_BEARER_TOKEN"] = "token"
+        os.environ["TWITTER_CLIENT_ID"] = "token"
         config = Config()
 
         downloads_dir = config.get_downloads_dir()
@@ -140,7 +139,7 @@ class TestPathResolution:
         config_file = temp_dir / "config.yaml"
         config_file.write_text("""
 twitter:
-  bearer_token: token
+  client_id: token
 paths:
   downloads_directory: ./downloads
   logs_directory: ./logs
@@ -158,7 +157,7 @@ paths:
 
     def test_absolute_path(self, clean_env):
         """Test absolute path handling."""
-        os.environ["TWITTER_BEARER_TOKEN"] = "token"
+        os.environ["TWITTER_CLIENT_ID"] = "token"
         os.environ["BOOKMARK_DOWNLOADER_PATHS_DOWNLOADS_DIRECTORY"] = "/tmp/test"
 
         config = Config()
@@ -170,35 +169,12 @@ paths:
 class TestConfigValidation:
     """Test configuration validation."""
 
-    def test_missing_bearer_token_raises_error(self, clean_env):
-        """Test that missing bearer token raises ValueError."""
-        with pytest.raises(ValueError, match="TWITTER_BEARER_TOKEN not set"):
-            Config()
-
-    def test_invalid_tracking_method_raises_error(self, temp_dir, clean_env):
-        """Test that invalid tracking method raises ValueError."""
-        config_file = temp_dir / "config.yaml"
-        config_file.write_text("""
-twitter:
-  bearer_token: token
-state_management:
-  tracking_method: invalid_method
-""")
-
-        original_cwd = os.getcwd()
-        try:
-            os.chdir(temp_dir)
-            with pytest.raises(ValueError, match="Invalid tracking_method"):
-                Config(str(config_file))
-        finally:
-            os.chdir(original_cwd)
-
     def test_invalid_log_level_raises_error(self, temp_dir, clean_env):
         """Test that invalid log level raises ValueError."""
         config_file = temp_dir / "config.yaml"
         config_file.write_text("""
 twitter:
-  bearer_token: token
+  client_id: token
 logging:
   level: INVALID
 """)
@@ -211,37 +187,21 @@ logging:
         finally:
             os.chdir(original_cwd)
 
-    def test_valid_tracking_methods(self, clean_env):
-        """Test that all valid tracking methods are accepted."""
-        os.environ["TWITTER_BEARER_TOKEN"] = "token"
-
-        # Test that env var sets tracking_method to "bookmark_removal" (non-default, so we can
-        # confirm the env var actually took effect and wasn't just the default value)
-        os.environ["BOOKMARK_DOWNLOADER_STATE_MANAGEMENT_TRACKING_METHOD"] = "bookmark_removal"
-        config = Config()
-        assert config["state_management"]["tracking_method"] == "bookmark_removal"
-
-        # All valid methods should not raise errors
-        for method in ["local_logging", "bookmark_removal", "hybrid"]:
-            # Override the tracking method temporarily
-            config.config["state_management"]["tracking_method"] = method
-            assert config["state_management"]["tracking_method"] == method
-
 
 class TestConfigDictAccess:
     """Test dictionary-like access to config."""
 
     def test_getitem_access(self, clean_env):
         """Test __getitem__ access pattern."""
-        os.environ["TWITTER_BEARER_TOKEN"] = "token"
+        os.environ["TWITTER_CLIENT_ID"] = "token"
         config = Config()
 
-        assert config["twitter"]["bearer_token"] == "token"
+        assert config["twitter"]["client_id"] == "token"
         assert config["download"]["max_workers"] == 4
 
     def test_config_repr_masks_token(self, clean_env):
-        """Test that config repr masks bearer token."""
-        os.environ["TWITTER_BEARER_TOKEN"] = "secret_token_123"
+        """Test that config repr masks the client secret."""
+        os.environ["TWITTER_CLIENT_SECRET"] = "secret_token_123"
         config = Config()
 
         repr_str = repr(config)
@@ -254,7 +214,7 @@ class TestConfigDatabasePath:
 
     def test_database_path_in_logs_dir(self, clean_env):
         """Test that database goes in logs directory by default."""
-        os.environ["TWITTER_BEARER_TOKEN"] = "token"
+        os.environ["TWITTER_CLIENT_ID"] = "token"
         config = Config()
 
         db_path = config.get_database_path()
@@ -265,7 +225,7 @@ class TestConfigDatabasePath:
     def test_absolute_database_path(self, clean_env, temp_dir):
         """Test absolute database path."""
         db_file = temp_dir / "state.db"
-        os.environ["TWITTER_BEARER_TOKEN"] = "token"
+        os.environ["TWITTER_CLIENT_ID"] = "token"
         # Note: environment variable override might not work for absolute paths in all cases
         # The config should resolve absolute paths correctly
         config = Config()
@@ -283,7 +243,7 @@ class TestConfigQuarantineDir:
 
     def test_quarantine_dir_in_logs_dir(self, clean_env):
         """Test that quarantine directory is in logs directory by default."""
-        os.environ["TWITTER_BEARER_TOKEN"] = "token"
+        os.environ["TWITTER_CLIENT_ID"] = "token"
         config = Config()
 
         quarantine_dir = config.get_quarantine_dir()
@@ -293,7 +253,7 @@ class TestConfigQuarantineDir:
 
     def test_absolute_quarantine_path(self, clean_env):
         """Test absolute quarantine path."""
-        os.environ["TWITTER_BEARER_TOKEN"] = "token"
+        os.environ["TWITTER_CLIENT_ID"] = "token"
         os.environ["BOOKMARK_DOWNLOADER_QUARANTINE_FOLDER"] = "/tmp/quarantine"
 
         config = Config()
@@ -307,7 +267,7 @@ class TestConfigLogFile:
 
     def test_log_file_in_logs_dir(self, clean_env):
         """Test that log file is in logs directory by default."""
-        os.environ["TWITTER_BEARER_TOKEN"] = "token"
+        os.environ["TWITTER_CLIENT_ID"] = "token"
         config = Config()
 
         log_file = config.get_log_file()
@@ -317,7 +277,7 @@ class TestConfigLogFile:
 
     def test_absolute_log_file_path(self, clean_env):
         """Test absolute log file path."""
-        os.environ["TWITTER_BEARER_TOKEN"] = "token"
+        os.environ["TWITTER_CLIENT_ID"] = "token"
         os.environ["BOOKMARK_DOWNLOADER_LOGGING_FILENAME"] = "/tmp/app.log"
 
         config = Config()

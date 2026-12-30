@@ -1,86 +1,56 @@
-"""X API client for bookmark fetching and media extraction using official XDK."""
+"""X API v2 client for reading bookmarks."""
 
+import re
 import time
-from typing import Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
+import httpx
 from typing_extensions import NotRequired, TypedDict
 
+from bookmark_downloader.api.auth import XAuth
 from bookmark_downloader.config import Config
 from bookmark_downloader.utils.logger import get_logger
 
-from .auth import TwitterAuth
-
 logger = get_logger(__name__)
 
+MAX_ATTEMPTS = 3
 
-# ---------------------------------------------------------------------------
-# TypedDicts
-# ---------------------------------------------------------------------------
-
-
-class MediaVariant(TypedDict):
-    content_type: str
-    url: str
-    bit_rate: NotRequired[int]
-
-
-class MediaData(TypedDict):
-    media_key: str
-    type: str                                    # "photo", "video", "animated_gif"
-    url: NotRequired[str]                        # photos only
-    variants: NotRequired[List[MediaVariant]]    # videos and animated_gifs
-    preview_image_url: NotRequired[str]
-
-
-class AttachmentsData(TypedDict):
-    media_keys: NotRequired[List[str]]
-
-
-class ReferencedTweetData(TypedDict):
-    type: str    # "quoted", "retweeted", "replied_to"
-    id: str
-
-
-class TweetData(TypedDict):
-    id: str
-    text: str
-    author_id: str
-    created_at: NotRequired[str]
-    attachments: NotRequired[AttachmentsData]
-    referenced_tweets: NotRequired[List[ReferencedTweetData]]
-
-
-class UserData(TypedDict):
-    id: str
-    username: str
-    name: str
-
-
-class IncludesData(TypedDict):
-    media: NotRequired[List[MediaData]]
-    users: NotRequired[List[UserData]]
-    tweets: NotRequired[List[TweetData]]    # expanded referenced tweets
+# X's guides use the "tweet" parameter names while its newer reference pages use
+# "post" names. We send the first and fall back to the second if X rejects it.
+_MEDIA = {
+    "media.fields": "media_key,type,url,variants,preview_image_url",
+    "user.fields": "id,username,name",
+}
+_PARAM_STYLES: List[Dict[str, str]] = [
+    {
+        "tweet.fields": "id,text,author_id,created_at,attachments,referenced_tweets,note_tweet",
+        "expansions": "author_id,attachments.media_keys,referenced_tweets.id,"
+                      "referenced_tweets.id.author_id,"
+                      "referenced_tweets.id.attachments.media_keys",
+        **_MEDIA,
+    },
+    {
+        "post.fields": "id,text,created_at,attachments,note_post",
+        "expansions": "author_id,attachments.media_keys,referenced_posts",
+        **_MEDIA,
+    },
+]
 
 
 class BookmarksResponse(TypedDict):
-    tweets: List[TweetData]
-    includes: IncludesData
+    tweets: List[Dict[str, Any]]
+    includes: Dict[str, Any]
     next_token: Optional[str]
 
 
 class MediaUrl(TypedDict):
     url: str
-    type: str       # "photo", "video", "animated_gif"
-    media_key: str
-
-
-# ---------------------------------------------------------------------------
-# Errors
-# ---------------------------------------------------------------------------
+    type: str  # "photo", "video", "animated_gif"
+    media_key: NotRequired[str]
 
 
 class TwitterAPIError(Exception):
-    """Base class for all X API errors."""
+    """X answered with an error."""
 
     def __init__(self, message: str, status_code: int) -> None:
         super().__init__(message)
@@ -88,281 +58,208 @@ class TwitterAPIError(Exception):
 
 
 class RateLimitError(TwitterAPIError):
-    """Raised on HTTP 429 – rate limit exceeded."""
+    """HTTP 429."""
 
     def __init__(self, reset_at: Optional[int] = None) -> None:
         super().__init__("Rate limit exceeded", status_code=429)
         self.reset_at = reset_at
 
 
-# ---------------------------------------------------------------------------
-# TwitterClient
-# ---------------------------------------------------------------------------
+class AccessError(TwitterAPIError):
+    """No request will succeed until the account or its credit is fixed."""
 
-# Fields/expansions always requested
-_EXPANSIONS = "attachments.media_keys,author_id,referenced_tweets.id"
-_TWEET_FIELDS = "id,text,author_id,created_at,attachments,referenced_tweets"
-_MEDIA_FIELDS = "media_key,type,url,variants,preview_image_url"
-_USER_FIELDS = "id,username,name"
+
+def _normalise_tweet(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Use one set of names, and the full text of long posts."""
+    tweet = dict(raw)
+    if "referenced_posts" in tweet:
+        tweet["referenced_tweets"] = tweet.pop("referenced_posts")
+    note = tweet.pop("note_post", None) or tweet.pop("note_tweet", None)
+    if note and note.get("text"):
+        tweet["text"] = note["text"]
+    return tweet
+
+
+def _normalise_includes(raw: Dict[str, Any]) -> Dict[str, Any]:
+    includes = dict(raw)
+    tweets = includes.pop("posts", None) or includes.get("tweets") or []
+    includes["tweets"] = [_normalise_tweet(t) for t in tweets]
+    return includes
 
 
 class TwitterClient:
-    """X API client for fetching bookmarks and tweet data using official XDK."""
+    def __init__(
+        self,
+        config: Config,
+        http: Optional[httpx.Client] = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        twitter = config["twitter"]
+        self._base_url = twitter["api_base_url"].rstrip("/")
+        self._http = http or httpx.Client(timeout=twitter["request_timeout"])
+        self._sleep = sleep
+        self.auth = XAuth(config, self._http)
+        self._style = 0
 
-    def __init__(self, config: Config) -> None:
-        """
-        Initialize Twitter API client.
+    # -- requests --------------------------------------------------------
 
-        Creates a TwitterAuth instance internally from config.
+    def _get(self, path: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        refreshed = False
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                token = self.auth.get_access_token()
+                response = self._http.get(
+                    self._base_url + path,
+                    params=params,
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+            except httpx.HTTPError as e:
+                if attempt >= MAX_ATTEMPTS:
+                    raise TwitterAPIError(f"Could not reach X: {e}", status_code=0) from e
+                self._sleep(2 ** attempt)
+                continue
 
-        Args:
-            config: Application configuration object.
-        """
-        try:
-            from xdk import client as xdk_client
-        except ImportError as e:
-            raise ImportError("xdk package required. Install with: pip install xdk") from e
-
-        auth = TwitterAuth(config)
-        bearer_token = auth.get_bearer_token()
-
-        self._client = xdk_client.Client(
-            bearer_token=bearer_token,
-        )
-        self._is_rate_limited: bool = False
-        self._rate_limit_reset: Optional[int] = None
-
-    # ------------------------------------------------------------------
-    # Private helpers
-    # ------------------------------------------------------------------
-
-    def _parse_reset_header(self, response) -> Optional[int]:  # type: ignore[type-arg]
-        """Return the X-RateLimit-Reset header value as an int, or None."""
-        try:
-            return int(response.headers.get("X-RateLimit-Reset", ""))
-        except (ValueError, TypeError):
-            return None
-
-    def _update_rate_limit_headers(self, response) -> None:  # type: ignore[type-arg]
-        """Read X-RateLimit-* headers from a response and update internal state."""
-        reset = self._parse_reset_header(response)
-        if reset is not None:
-            self._rate_limit_reset = reset
-
-    def _raise_for_status(self, response) -> None:  # type: ignore[type-arg]
-        """Raise TwitterAPIError subclasses for non-2xx responses."""
-        status = response.status_code
-        if status == 429:
-            self._is_rate_limited = True
-            reset_at = self._parse_reset_header(response)
-            if reset_at is not None:
-                self._rate_limit_reset = reset_at
-            raise RateLimitError(reset_at=reset_at)
-        if status >= 400:
-            raise TwitterAPIError(
-                f"API error {status}: {getattr(response, 'text', '')}",
-                status_code=status,
-            )
-        # 2xx – clear rate-limited flag
-        self._is_rate_limited = False
-        self._update_rate_limit_headers(response)
+            status = response.status_code
+            if status == 401 and not refreshed:
+                refreshed = True
+                self.auth.get_access_token(force_refresh=True)
+                continue
+            if status >= 500 and attempt < MAX_ATTEMPTS:
+                self._sleep(2 ** attempt)
+                continue
+            if status == 429:
+                reset = response.headers.get("x-rate-limit-reset", "")
+                raise RateLimitError(reset_at=int(reset) if reset.isdigit() else None)
+            if status >= 400:
+                self._raise(response)
+            return response.json()
 
     @staticmethod
-    def _parse_bookmarks_response(raw: dict) -> BookmarksResponse:  # type: ignore[type-arg]
-        """Convert raw API JSON to BookmarksResponse TypedDict."""
-        tweets: List[TweetData] = raw.get("data", [])
-        raw_includes = raw.get("includes", {})
-        includes: IncludesData = {}
-        if "media" in raw_includes:
-            includes["media"] = raw_includes["media"]
-        if "users" in raw_includes:
-            includes["users"] = raw_includes["users"]
-        if "tweets" in raw_includes:
-            includes["tweets"] = raw_includes["tweets"]
-        meta = raw.get("meta", {})
-        next_token: Optional[str] = meta.get("next_token")
-        return BookmarksResponse(tweets=tweets, includes=includes, next_token=next_token)
+    def _raise(response: httpx.Response) -> None:
+        status = response.status_code
+        try:
+            body = response.json()
+            detail = body.get("detail") or body.get("title") or str(body.get("errors") or "")
+        except (ValueError, AttributeError):
+            detail = response.text[:200]
+        hints = {
+            401: "X rejected the sign-in. Run the 'login' command again.",
+            402: "The X developer account is out of credit. Top it up in the X developer console.",
+            403: "X refused access. Check the app's permissions in the developer console.",
+        }
+        if status in hints:
+            raise AccessError(f"{hints[status]} (HTTP {status}: {detail})", status)
+        raise TwitterAPIError(f"X API error {status}: {detail}", status)
 
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
+    def _get_with_fields(self, path: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return self._get(path, {**_PARAM_STYLES[self._style], **params})
+        except TwitterAPIError as e:
+            if e.status_code != 400 or self._style != 0:
+                raise
+            logger.info("X rejected the request fields, trying the newer names (%s)", e)
+            body = self._get(path, {**_PARAM_STYLES[1], **params})
+            self._style = 1
+            return body
+
+    # -- endpoints -------------------------------------------------------
+
+    def get_me(self) -> Dict[str, str]:
+        """The signed-in user, remembered after the first (billed) lookup."""
+        user = self.auth.get_saved_user()
+        if user is None:
+            user = self._get("/2/users/me", {})["data"]
+            self.auth.save_user(user)
+        return user
 
     def get_bookmarks(
         self,
         user_id: str,
         max_results: int = 100,
         pagination_token: Optional[str] = None,
+        ids_only: bool = False,
     ) -> BookmarksResponse:
+        """Fetch one page, newest bookmark first.
+
+        ``ids_only`` leaves out media and authors, which X bills separately.
         """
-        Fetch one page of bookmarks for user_id.
-
-        Args:
-            user_id: The authenticated user's ID.
-            max_results: Number of results to return (max 100).
-            pagination_token: Token for the next page, or None for first page.
-
-        Returns:
-            BookmarksResponse with tweets, includes, and next_token.
-
-        Raises:
-            RateLimitError: On HTTP 429.
-            TwitterAPIError: On any other non-2xx response.
-        """
-        params: Dict[str, object] = {
-            "expansions": _EXPANSIONS,
-            "tweet.fields": _TWEET_FIELDS,
-            "media.fields": _MEDIA_FIELDS,
-            "user.fields": _USER_FIELDS,
-            "max_results": max_results,
-        }
-        if pagination_token is not None:
+        params: Dict[str, Any] = {"max_results": max_results}
+        if pagination_token:
             params["pagination_token"] = pagination_token
+        path = f"/2/users/{user_id}/bookmarks"
+        raw = self._get(path, params) if ids_only else self._get_with_fields(path, params)
+        return BookmarksResponse(
+            tweets=[_normalise_tweet(t) for t in raw.get("data") or []],
+            includes=_normalise_includes(raw.get("includes") or {}),
+            next_token=(raw.get("meta") or {}).get("next_token"),
+        )
 
-        response = self._client.get_users_id_bookmarks(id=user_id, **params)
-        self._raise_for_status(response)
-
-        raw = response.json() if hasattr(response, "json") else response
-        return self._parse_bookmarks_response(raw if isinstance(raw, dict) else {})
-
-    def get_tweet_details(
-        self,
-        tweet_id: str,
-    ) -> Optional[TweetData]:
-        """
-        Fetch a single tweet by ID.
-
-        Args:
-            tweet_id: The tweet ID to fetch.
-
-        Returns:
-            TweetData dict, or None if tweet not found (HTTP 404).
-
-        Raises:
-            RateLimitError: On HTTP 429.
-            TwitterAPIError: On any other non-2xx response.
-        """
-        params: Dict[str, object] = {
-            "expansions": _EXPANSIONS,
-            "tweet.fields": _TWEET_FIELDS,
-            "media.fields": _MEDIA_FIELDS,
-            "user.fields": _USER_FIELDS,
-        }
-
-        response = self._client.get_tweets_id(id=tweet_id, **params)
-
-        if response.status_code == 404:
-            self._is_rate_limited = False
+    def get_tweet(self, tweet_id: str) -> Optional[Dict[str, Any]]:
+        """Return ``{"tweet", "includes"}``, or None if it is deleted or hidden."""
+        try:
+            raw = self._get_with_fields(f"/2/tweets/{tweet_id}", {})
+        except TwitterAPIError as e:
+            if e.status_code == 404:
+                return None
+            raise
+        if not raw.get("data"):
             return None
-
-        self._raise_for_status(response)
-
-        raw = response.json() if hasattr(response, "json") else response
-        if isinstance(raw, dict):
-            return raw.get("data")
-        return None
-
-    def get_me(self) -> UserData:
-        """
-        Return authenticated user's id, username, name.
-
-        Raises:
-            TwitterAPIError: On failure.
-        """
-        params: Dict[str, object] = {
-            "user.fields": _USER_FIELDS,
-        }
-        response = self._client.get_users_me(**params)
-        self._raise_for_status(response)
-
-        raw = response.json() if hasattr(response, "json") else response
-        if isinstance(raw, dict):
-            return raw.get("data", {})
-        return {}  # type: ignore[return-value]
-
-    def is_rate_limited(self) -> bool:
-        """
-        Return True if the most recent API response was HTTP 429.
-
-        Resets to False after any successful (2xx) response.
-        """
-        return self._is_rate_limited
-
-    def wait_for_rate_limit_reset(self) -> None:
-        """
-        Block until the rate limit window resets.
-
-        Uses the reset_at timestamp stored from the last RateLimitError.
-        Falls back to 900 seconds if no timestamp is available.
-        Logs the wait duration before sleeping.
-        """
-        if self._rate_limit_reset is not None:
-            now = int(time.time())
-            wait_seconds = max(0, self._rate_limit_reset - now)
-        else:
-            wait_seconds = 900
-
-        logger.info(f"Rate limited — waiting {wait_seconds}s for reset")
-        time.sleep(wait_seconds)
-
-    @staticmethod
-    def extract_media_urls(
-        tweet_data: TweetData,
-        includes: IncludesData,
-    ) -> List[MediaUrl]:
-        """
-        Extract media URLs from tweet_data by cross-referencing includes["media"].
-
-        For "photo" type: uses url field directly.
-        For "video" and "animated_gif": selects variant with highest bit_rate.
-        Preserves the order of media_keys.
-
-        Args:
-            tweet_data: A single TweetData object.
-            includes: The IncludesData from the same API response.
-
-        Returns:
-            List of MediaUrl dicts (may be empty).
-        """
-        attachments = tweet_data.get("attachments") or {}
-        media_keys: List[str] = attachments.get("media_keys") or []
-
-        if not media_keys:
-            return []
-
-        media_by_key: Dict[str, MediaData] = {
-            m["media_key"]: m for m in (includes.get("media") or [])
+        return {
+            "tweet": _normalise_tweet(raw["data"]),
+            "includes": _normalise_includes(raw.get("includes") or {}),
         }
 
-        results: List[MediaUrl] = []
-        for key in media_keys:
-            media = media_by_key.get(key)
-            if media is None:
-                continue
 
-            media_type = media["type"]
+# -- media -----------------------------------------------------------------
 
-            if media_type == "photo":
-                url = media.get("url")
-                if url:
-                    results.append(MediaUrl(url=url, type=media_type, media_key=key))
+_IMAGE_SIZES = {"high": "orig", "medium": "medium", "low": "small"}
 
-            elif media_type in ("video", "animated_gif"):
-                variants: List[MediaVariant] = media.get("variants") or []
-                best = max(
-                    (v for v in variants if "bit_rate" in v),
-                    key=lambda v: v["bit_rate"],  # type: ignore[typeddict-item]
-                    default=None,
-                )
-                if best is None and variants:
-                    best = variants[0]
-                if best:
-                    results.append(MediaUrl(url=best["url"], type=media_type, media_key=key))
 
-        return results
+def _pick_variant(variants: List[Dict[str, Any]], quality: str) -> Optional[Dict[str, Any]]:
+    mp4s = [v for v in variants if v.get("content_type") == "video/mp4"]
+    if not mp4s:
+        return variants[0] if variants else None
+    mp4s.sort(key=lambda v: v.get("bit_rate", 0))
+    wanted = re.match(r"(\d+)p$", str(quality))
+    if wanted:
+        def short_side(v: Dict[str, Any]) -> int:
+            size = re.search(r"/(\d+)x(\d+)/", v["url"])
+            return min(int(size.group(1)), int(size.group(2))) if size else 0
 
-    def _map_quoted_tweet_id(self, tweet: dict) -> Optional[str]:
-        """Return the quoted tweet ID from referenced_tweets, or None."""
-        for ref in tweet.get("referenced_tweets", []):
-            if ref.get("type") == "quoted":
-                return ref.get("id")
-        return None
+        fitting = [v for v in mp4s if short_side(v) <= int(wanted.group(1))]
+        return fitting[-1] if fitting else mp4s[0]
+    return mp4s[-1]
+
+
+def extract_media_urls(
+    tweet: Dict[str, Any],
+    includes: Dict[str, Any],
+    image_quality: str = "high",
+    video_quality: str = "best",
+) -> List[MediaUrl]:
+    """List the downloadable media of a post, in the order it was attached."""
+    keys = (tweet.get("attachments") or {}).get("media_keys") or []
+    by_key = {m["media_key"]: m for m in includes.get("media") or []}
+    results: List[MediaUrl] = []
+    for key in keys:
+        media = by_key.get(key)
+        if media is None:
+            continue
+        if media["type"] == "photo" and media.get("url"):
+            size = _IMAGE_SIZES.get(image_quality, "orig")
+            url = str(httpx.URL(media["url"]).copy_merge_params({"name": size}))
+            results.append(MediaUrl(url=url, type="photo", media_key=key))
+        elif media["type"] in ("video", "animated_gif"):
+            variant = _pick_variant(media.get("variants") or [], video_quality)
+            if variant:
+                results.append(MediaUrl(url=variant["url"], type=media["type"], media_key=key))
+    return results
+
+
+def missing_media(tweet: Dict[str, Any], includes: Dict[str, Any]) -> bool:
+    """True if the post has attachments that the response did not describe."""
+    keys = (tweet.get("attachments") or {}).get("media_keys") or []
+    known = {m["media_key"] for m in includes.get("media") or []}
+    return any(k not in known for k in keys)

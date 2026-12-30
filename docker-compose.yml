@@ -1,0 +1,33 @@
+services:
+  bookmark-downloader:
+    build: .
+    image: x-bookmark-downloader
+    restart: unless-stopped
+    # Lets the post being saved finish when the container is stopped
+    stop_grace_period: 2m
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      TWITTER_CLIENT_ID: ${TWITTER_CLIENT_ID:?set it in .env}
+      TWITTER_CLIENT_SECRET: ${TWITTER_CLIENT_SECRET:-}
+      BOOKMARK_DOWNLOADER_SCHEDULE_INTERVAL_HOURS: ${INTERVAL_HOURS:-6}
+      BOOKMARK_DOWNLOADER_DOWNLOAD_VIDEO_QUALITY: ${VIDEO_QUALITY:-best}
+      BOOKMARK_DOWNLOADER_PATHS_MARKER_FILE: .x-bookmarks
+    volumes:
+      - type: bind
+        source: ${NAS_PATH:?set it in .env}
+        target: /downloads
+        bind:
+          # Fail instead of quietly creating a local folder
+          create_host_path: false
+      # The database, sign-in and logs. Keep this on nuc001's own disk: SQLite
+      # is not safe on a network share.
+      - type: bind
+        source: ${STATE_PATH:-./state}
+        target: /state
+        bind:
+          create_host_path: false
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

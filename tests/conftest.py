@@ -21,7 +21,7 @@ def sample_config_yaml(temp_dir) -> Path:
     config_file = temp_dir / "config.yaml"
     config_content = """
 twitter:
-  bearer_token: test_bearer_token_123
+  client_id: test_client_123
   request_timeout: 30
 
 paths:
@@ -37,13 +37,10 @@ download:
 
 processing:
   follow_quotes: true
-  max_quote_depth: 1
   batch_size: 100
 
 state_management:
   database_file: state.db
-  tracking_method: local_logging
-  retention_days: -1
 
 logging:
   level: INFO
@@ -62,7 +59,7 @@ quarantine:
 def sample_env_file(temp_dir) -> Path:
     """Create a sample .env file."""
     env_file = temp_dir / ".env"
-    env_content = """TWITTER_BEARER_TOKEN=test_token_from_env
+    env_content = """TWITTER_CLIENT_ID=test_client_from_env
 BOOKMARK_DOWNLOADER_DOWNLOAD_MAX_WORKERS=8
 BOOKMARK_DOWNLOADER_LOGGING_LEVEL=DEBUG
 """
@@ -78,7 +75,7 @@ def clean_env():
 
     # Clear specific environment variables that might interfere
     for key in list(os.environ.keys()):
-        if key.startswith("BOOKMARK_DOWNLOADER_") or key == "TWITTER_BEARER_TOKEN":
+        if key.startswith("BOOKMARK_DOWNLOADER_") or key.startswith("TWITTER_"):
             del os.environ[key]
 
     yield
