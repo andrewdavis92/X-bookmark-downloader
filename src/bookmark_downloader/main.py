@@ -316,7 +316,9 @@ def verify_setup(config: Config) -> bool:
     logger = get_logger(__name__)
     ok = True
     try:
-        user = TwitterClient(config).get_me()
+        client = TwitterClient(config)
+        client.auth.client_credentials()
+        user = client.get_me()
         logger.info("X sign-in OK: @%s", user["username"])
     except Exception as e:
         logger.error("X sign-in: %s", e)

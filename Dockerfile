@@ -3,7 +3,7 @@ FROM python:3.13-slim
 WORKDIR /app
 COPY setup.py README.md ./
 COPY src ./src
-RUN pip install --no-cache-dir .
+RUN pip install --no-cache-dir ".[onepassword]"
 
 ENV PYTHONUNBUFFERED=1 \
     HOME=/tmp \

@@ -21,7 +21,22 @@ Saves the photos, videos and text of your X (Twitter) bookmarks into one folder 
    - Type of app: **Web App, Automated App or Bot**
    - Callback URI: `http://127.0.0.1:8000/callback`, exactly like that
    - Website URL: any address you like
-3. Copy the **OAuth 2.0 Client ID** and **Client Secret**. X shows the secret only once. The bearer token and API keys are not used, because X does not allow them to read bookmarks.
+3. Copy the **OAuth 2.0 Client ID** and **Client Secret**. X shows the secret only once, so save it in 1Password straight away as described next. The bearer token and API keys are not used, because X does not allow them to read bookmarks.
+
+## Set up 1Password
+
+The app reads the X client ID and secret from 1Password when it needs them, and keeps them only in memory.
+
+1. In 1Password, create a vault named `nuc001`. A service account cannot use your Personal, Private or default Shared vault.
+2. Add an item named `x-bookmarks` with two fields, `client-id` and `client-secret`, holding the values from X.
+3. [Create a service account](https://www.1password.dev/service-accounts/get-started) with **read** access to the `nuc001` vault only. Its token is shown once, so choose **Save in 1Password**, and keep it in a different vault.
+
+If you use other names, change the `op://vault/item/field` references in `.env` to match.
+
+Two secrets still have to be on the server, both in the `state` folder:
+
+- `1password-token` is the service account token. An unattended server needs something to open 1Password with. It can only read that one vault, and you can revoke it from 1Password.
+- `token.json` is the X sign-in. X replaces it on every renewal and the old one stops working, so it stays in a local file, where a 1Password outage cannot lose it.
 
 ## Run with Docker
 
@@ -31,8 +46,9 @@ The NAS folder must already be mounted on the server.
 git clone https://github.com/andrewdavis92/X-bookmark-downloader.git
 cd X-bookmark-downloader
 cp .env.example .env
-nano .env                                # client ID and secret, NAS_PATH, PUID, PGID
-mkdir state                              # run as the PUID user, on the server's own disk
+nano .env                                # NAS_PATH, PUID, PGID
+mkdir -m 700 state                       # run as the PUID user, on the server's own disk
+(umask 077; nano state/1password-token)  # paste the service account token
 touch /path/to/nas/folder/.x-bookmarks   # the same folder as NAS_PATH
 ```
 
@@ -67,7 +83,7 @@ Run these as `docker compose run --rm bookmark-downloader COMMAND`. Only one dow
 | Command | What it does |
 |---|---|
 | `login` | Signs in to X. Needed once, or if the sign-in is revoked |
-| `verify_setup` | Checks the sign-in and both folders |
+| `verify_setup` | Checks 1Password, the sign-in and both folders |
 | `download` | Saves new bookmarks once |
 | `download --limit 5` | Stops after 5 new posts |
 | `download --dry-run` | Lists new bookmarks without saving them. X still charges for the lookup |
@@ -114,7 +130,7 @@ If the last command saves about 20 posts you had not seen before, it works, and 
 
 The `.link` file is a symlink, or a text file holding the path if the NAS does not support symlinks.
 
-The `state` folder holds the database, the logs, the failed posts in `quarantine`, and `token.json`, which gives read access to your X account. Keep that folder private and on a local disk.
+The `state` folder holds the database, the logs, the failed posts in `quarantine`, and the two secrets described above. Keep that folder private and on a local disk.
 
 ## Without Docker
 
@@ -122,7 +138,7 @@ Needs Python 3.10 or newer on Linux or macOS. Settings can go in `config.yaml` (
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
-pip install -e .
+pip install -e '.[onepassword]'
 cp .env.example .env && cp config.example.yaml config.yaml
 bookmark-downloader login
 bookmark-downloader download
