@@ -178,6 +178,14 @@ class StateManager:
         """True once a post was handled, whether it was saved or quarantined."""
         return self._db._bookmark_exists(tweet_id)
 
+    def get_saved(self, tweet_id: str) -> Optional[Dict]:
+        """The record of a successfully saved post, or None."""
+        row = self._db._get_bookmark(tweet_id)
+        return row if row and row["status"] == "success" else None
+
+    def mark_removed(self, tweet_id: str) -> None:
+        self._db._upsert_bookmark(tweet_id, removed_from_bookmarks=True)
+
     def get_app_state(self, key: str) -> Optional[str]:
         row = self._db._conn.execute(
             "SELECT value FROM app_state WHERE key = ?", (key,)

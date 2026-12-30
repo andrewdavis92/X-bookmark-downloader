@@ -5,11 +5,11 @@ Saves the photos, videos and text of your X (Twitter) bookmarks into one folder 
 - Photos are saved at original size and videos at the best quality available.
 - When a bookmark quotes another post, that post is saved too, with a link to it.
 - Each post is saved once. If any of its files fail, the post is set aside and retried.
-- Your bookmarks on X are never changed.
+- Your bookmarks on X are left alone unless you run `remove_saved`.
 
 ## Limits and cost
 
-- X lets apps read only about your **800 most recent bookmarks**. Older ones cannot be reached this way.
+- X lets apps read only about your **800 most recent bookmarks**. See [Older bookmarks](#older-bookmarks) for a possible way past that.
 - X charges for its API from prepaid credit. As listed on [X's pricing page](https://docs.x.com/x-api/getting-started/pricing) in December 2026, reading your own bookmark costs $0.001 when you own the developer app, each photo or video lookup $0.005, a post by someone else $0.005 and a user $0.010. The same item is charged once per UTC day.
 - To keep that low, a run asks for bare bookmark IDs first, and stops at the first page with nothing new once everything has been read one time. Set a spending limit in the X developer console if you want a hard stop.
 
@@ -73,9 +73,30 @@ Run these as `docker compose run --rm bookmark-downloader COMMAND`. Only one dow
 | `download --dry-run` | Lists new bookmarks without saving them. X still charges for the lookup |
 | `download --full` | Reads every page, not only up to the first with nothing new |
 | `serve` | Downloads and retries failures on a schedule. This is what the container runs |
+| `remove_saved --limit 20` | Removes your oldest listed bookmarks from X, if their files are saved. See below |
 | `retry_quarantine` | Retries all failed posts now |
 | `show_stats` | Shows totals |
 | `clear_cache` | Forgets posts saved over 90 days ago. A later `--full` run would fetch and pay for them again |
+
+## Older bookmarks
+
+X reportedly keeps older bookmarks but lists only the newest 800 or so. Removing listed ones may bring older ones into view. X does not document this and we have not confirmed it, so try a small batch first.
+
+```bash
+docker compose stop
+docker compose run --rm bookmark-downloader login --allow-removal
+docker compose run --rm bookmark-downloader download
+docker compose run --rm bookmark-downloader remove_saved --limit 20 --dry-run
+docker compose run --rm bookmark-downloader remove_saved --limit 20
+docker compose run --rm bookmark-downloader download
+```
+
+If the last command saves about 20 posts you had not seen before, it works, and you can repeat the last two with a larger limit. If it saves none, stop there. Start the schedule again with `docker compose up -d`.
+
+- A bookmark is only removed if its text and all its media are in the NAS folder. Posts that failed are kept.
+- Removing cannot be undone in place. You can bookmark a post again from the link in its text file, but it then counts as new.
+- X charges $0.005 for each removal, plus $0.001 for each bookmark listed while finding them.
+- The X app needs **Read and write** permission for this.
 
 ## What gets saved
 

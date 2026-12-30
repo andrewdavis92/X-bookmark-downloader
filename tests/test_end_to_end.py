@@ -66,7 +66,7 @@ class TestSignIn:
         def client(cfg):
             c = original(cfg)
             start = c.auth.start_login
-            c.auth.start_login = lambda: seen.setdefault("request", start())
+            c.auth.start_login = lambda *a: seen.setdefault("request", start(*a))
             return c
 
         monkeypatch.setattr(app, "TwitterClient", client)
@@ -273,6 +273,59 @@ class TestFailures:
         x.requests.clear()
         app.retry_quarantine(config, max_retries=2)
         assert x.requests == []
+
+
+class TestRemoveSaved:
+    def test_brings_older_bookmarks_into_reach(self, x, config, nas):
+        """Assumes X lists older bookmarks once newer ones go, which is unconfirmed."""
+        x.visible = 5
+        for i in range(10, 18):
+            x.add_post(str(i))
+        assert app.download_bookmarks(config)
+        assert len(list(nas.glob("@alice/*.txt"))) == 5
+        assert app.remove_saved(config, limit=3)
+        assert x.bookmarks == ["17", "16", "12", "11", "10"]  # oldest listed ones went
+        assert app.download_bookmarks(config)
+        assert len(list(nas.glob("@alice/*.txt"))) == 8
+
+    def test_only_removes_what_is_on_disk(self, x, config, nas):
+        x.add_post("1", media=["photo", "photo"])
+        x.add_post("2", media=["photo"])
+        x.add_post("3")
+        x.add_post("4")
+        x.fail_media = {"/media/20.jpg"}
+        app.download_bookmarks(config)
+        x.add_post("5")                      # never downloaded
+        (nas / "@alice/1_2.jpg").unlink()    # lost since
+        (nas / "@alice/3.txt").write_text("")
+        assert app.remove_saved(config, limit=50)
+        assert x.bookmarks == ["5", "3", "2", "1"]
+
+    def test_dry_run_and_missing_limit_remove_nothing(self, x, config, capsys):
+        x.add_post("1")
+        app.download_bookmarks(config)
+        assert app.remove_saved(config, limit=1, dry_run=True)
+        assert "status/1" in capsys.readouterr().out
+        assert not app.remove_saved(config, limit=None)
+        assert x.bookmarks == ["1"]
+
+    def test_without_permission(self, x, config, caplog):
+        x.can_remove = False
+        x.add_post("1")
+        app.download_bookmarks(config)
+        assert not app.remove_saved(config, limit=1)
+        assert "--allow-removal" in caplog.text
+
+    def test_download_never_removes(self, x, config):
+        x.add_post("1")
+        app.download_bookmarks(config)
+        app.retry_quarantine(config)
+        assert not [q for _, q in x.requests if q.get("method") == "DELETE"]
+
+    def test_permission_is_only_requested_when_asked_for(self, config):
+        auth = TwitterClient(config).auth
+        assert "bookmark.write" not in auth.start_login()["url"]
+        assert "bookmark.write" in auth.start_login(allow_removal=True)["url"]
 
 
 class TestServe:

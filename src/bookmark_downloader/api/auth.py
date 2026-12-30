@@ -24,6 +24,8 @@ logger = get_logger(__name__)
 
 AUTHORIZE_URL = "https://x.com/i/oauth2/authorize"
 SCOPES = ["tweet.read", "users.read", "bookmark.read", "offline.access"]
+# Only asked for with "login --allow-removal"
+REMOVAL_SCOPE = "bookmark.write"
 # Renew this many seconds before the access token really expires
 EXPIRY_MARGIN = 120
 
@@ -78,7 +80,7 @@ class XAuth:
 
     # -- sign-in ---------------------------------------------------------
 
-    def start_login(self) -> Dict[str, str]:
+    def start_login(self, allow_removal: bool = False) -> Dict[str, str]:
         """Return the URL to open, plus the state and verifier to finish with."""
         verifier = secrets.token_urlsafe(64)
         digest = hashlib.sha256(verifier.encode()).digest()
@@ -88,7 +90,7 @@ class XAuth:
             "response_type": "code",
             "client_id": self._client_id,
             "redirect_uri": self._redirect_uri,
-            "scope": " ".join(SCOPES),
+            "scope": " ".join(SCOPES + ([REMOVAL_SCOPE] if allow_removal else [])),
             "state": state,
             "code_challenge": challenge,
             "code_challenge_method": "S256",

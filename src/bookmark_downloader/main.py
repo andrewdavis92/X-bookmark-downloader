@@ -292,10 +292,10 @@ def setup_logging(config):
     return logger
 
 
-def login(config: Config) -> bool:
+def login(config: Config, allow_removal: bool = False) -> bool:
     """Sign in to X once, from any browser, by pasting back the final address."""
     client = TwitterClient(config)
-    request = client.auth.start_login()
+    request = client.auth.start_login(allow_removal)
     print("\n1. Open this address in a browser where you are signed in to X:\n")
     print(request["url"])
     print(
@@ -482,6 +482,91 @@ def download_bookmarks(
         logger.info(
             "Finished: %(saved)d saved, %(skipped)d already done, %(failed)d failed", counts
         )
+    return True
+
+
+def _files_present(record: Dict) -> bool:
+    """Check on disk that a post's text and all of its media are really there."""
+    if not record["folder_path"]:
+        return False
+    folder, tweet_id = Path(record["folder_path"]), record["tweet_id"]
+    text = folder / f"{tweet_id}.txt"
+    media = [p for p in folder.glob(f"{tweet_id}_[0-9]*.*") if p.stat().st_size > 0]
+    return text.is_file() and text.stat().st_size > 0 and len(media) >= record["media_count"]
+
+
+def remove_saved(config: Config, limit: Optional[int], dry_run: bool = False) -> bool:
+    """Remove the oldest visible bookmarks from X, if their files are on disk.
+
+    X only lists the newest 800 or so, so this may bring older ones into view.
+    The next download reads every page to look for them.
+    """
+    logger = get_logger(__name__)
+    if limit is None or limit < 1:
+        logger.error("Say how many bookmarks to remove, for example --limit 20")
+        return False
+    removed = 0
+    try:
+        with _run_lock(config):
+            _check_storage(config)
+            api_client = TwitterClient(config)
+            state = StateManager(config)
+            try:
+                user_id = api_client.get_me()["id"]
+                visible: List[str] = []
+                token: Optional[str] = None
+                while True:
+                    page = _fetch_page(
+                        api_client, user_id, max_results=FULL_PAGE,
+                        pagination_token=token, ids_only=True,
+                    )
+                    if page is None:
+                        return False
+                    visible += [t["id"] for t in page["tweets"]]
+                    token = page["next_token"]
+                    if not token or not page["tweets"]:
+                        break
+                logger.info("X lists %d bookmarks", len(visible))
+
+                chosen: List[str] = []
+                for tweet_id in reversed(visible):
+                    record = state.get_saved(tweet_id)
+                    if record and _files_present(record):
+                        chosen.append(tweet_id)
+                    if len(chosen) == limit:
+                        break
+
+                if chosen and not dry_run:
+                    state.set_app_state(SCAN_PENDING, "1")
+                for tweet_id in chosen:
+                    if dry_run:
+                        print(f"Would remove https://x.com/i/status/{tweet_id}")
+                        continue
+                    while not _shutdown_requested:
+                        try:
+                            api_client.remove_bookmark(user_id, tweet_id)
+                        except RateLimitError as e:
+                            _wait_for_rate_limit(e)
+                            continue
+                        state.mark_removed(tweet_id)
+                        removed += 1
+                        logger.info("Removed bookmark https://x.com/i/status/%s", tweet_id)
+                        break
+            finally:
+                state.close()
+    except AccessError as e:
+        logger.error("%s", e)
+        if e.status_code == 403:
+            logger.error("Removing needs a sign-in made with 'login --allow-removal'")
+        return False
+    except (AuthError, StorageUnavailable, AlreadyRunning) as e:
+        logger.error("%s", e)
+        return False
+    except Exception as e:
+        logger.error("Removing bookmarks failed: %s", e, exc_info=True)
+        return False
+    if not dry_run:
+        logger.info("Removed %d bookmarks. Run 'download' to look for older ones", removed)
     return True
 
 
@@ -688,6 +773,7 @@ Examples:
             "serve",
             "verify_setup",
             "show_stats",
+            "remove_saved",
             "retry_quarantine",
             "clear_cache",
         ],
@@ -711,6 +797,12 @@ Examples:
         "--dry-run",
         action="store_true",
         help="List new bookmarks without downloading (X still bills the lookup)",
+    )
+
+    parser.add_argument(
+        "--allow-removal",
+        action="store_true",
+        help="With login: also ask X for permission to remove bookmarks",
     )
 
     parser.add_argument(
@@ -742,7 +834,7 @@ Examples:
 
         # Execute command
         if args.command == "login":
-            success = login(config)
+            success = login(config, allow_removal=args.allow_removal)
         elif args.command == "verify_setup":
             success = verify_setup(config)
         elif args.command == "serve":
@@ -753,6 +845,9 @@ Examples:
                 success = download_bookmarks(
                     config, limit=args.limit, dry_run=args.dry_run, full=args.full
                 )
+        elif args.command == "remove_saved":
+            with _shutdown_signals():
+                success = remove_saved(config, limit=args.limit, dry_run=args.dry_run)
         elif args.command == "show_stats":
             success = show_stats(config)
         elif args.command == "retry_quarantine":

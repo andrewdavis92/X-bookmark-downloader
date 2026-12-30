@@ -25,6 +25,8 @@ class FakeX:
         self.fail_media = set()  # path fragments answered with 404
         self.api_errors = []     # (status, headers) for the next API calls
         self.deleted = set()
+        self.visible = 800       # bookmarks past this many are not listed
+        self.can_remove = True
         self.client_secret = "secret"
         self.bookmarks = []
         self.posts = {}
@@ -41,6 +43,9 @@ class FakeX:
 
             def do_GET(self, body=True):
                 fake.handle_get(self, body)
+
+            def do_DELETE(self):
+                fake.handle_delete(self)
 
             def do_POST(self):
                 fake.handle_token(self)
@@ -146,10 +151,11 @@ class FakeX:
             if not 1 <= size <= 100:
                 return self._send(h, 400, {"detail": "max_results out of range"})
             start = int(query.get("pagination_token", "0"))
-            ids = self.bookmarks[start:start + size]
+            listed = self.bookmarks[:self.visible]
+            ids = listed[start:start + size]
             body = self._render(ids, expand)
             body["meta"] = {"result_count": len(ids)}
-            if start + size < len(self.bookmarks):
+            if start + size < len(listed):
                 body["meta"]["next_token"] = str(start + size)
             if not ids:
                 body.pop("data")
@@ -162,6 +168,16 @@ class FakeX:
             body["data"] = body["data"][0]
             return self._send(h, 200, body)
         return self._send(h, 404, {"title": "Not Found"})
+
+    def handle_delete(self, h):
+        self.requests.append((h.path, {"method": "DELETE"}))
+        if not self.can_remove:
+            return self._send(h, 403, {"detail": "missing scope bookmark.write"})
+        if self.api_errors:
+            status, headers = self.api_errors.pop(0)
+            return self._send(h, status, {"detail": f"forced {status}"}, headers)
+        self.bookmarks.remove(h.path.rsplit("/", 1)[1])
+        return self._send(h, 200, {"data": {"bookmarked": False}})
 
     def handle_token(self, h):
         form = parse_qs(h.rfile.read(int(h.headers["Content-Length"])).decode())

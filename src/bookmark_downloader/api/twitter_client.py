@@ -104,13 +104,17 @@ class TwitterClient:
     # -- requests --------------------------------------------------------
 
     def _get(self, path: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._request("GET", path, params)
+
+    def _request(self, method: str, path: str, params: Dict[str, Any]) -> Dict[str, Any]:
         refreshed = False
         attempt = 0
         while True:
             attempt += 1
             try:
                 token = self.auth.get_access_token()
-                response = self._http.get(
+                response = self._http.request(
+                    method,
                     self._base_url + path,
                     params=params,
                     headers={"Authorization": f"Bearer {token}"},
@@ -195,6 +199,12 @@ class TwitterClient:
             includes=_normalise_includes(raw.get("includes") or {}),
             next_token=(raw.get("meta") or {}).get("next_token"),
         )
+
+    def remove_bookmark(self, user_id: str, tweet_id: str) -> None:
+        """Remove a bookmark. Needs a sign-in made with ``--allow-removal``."""
+        body = self._request("DELETE", f"/2/users/{user_id}/bookmarks/{tweet_id}", {})
+        if (body.get("data") or {}).get("bookmarked") is not False:
+            raise TwitterAPIError(f"X did not confirm removing {tweet_id}", 200)
 
     def get_tweet(self, tweet_id: str) -> Optional[Dict[str, Any]]:
         """Return ``{"tweet", "includes"}``, or None if it is deleted or hidden."""
