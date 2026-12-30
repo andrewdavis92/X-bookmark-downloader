@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
 
     steps:
     - uses: actions/checkout@v4
@@ -72,10 +72,10 @@ jobs:
         if [ "${{ needs.test.result }}" == "success" ]; then
           echo "✅ **All tests passed!**" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- Python 3.9 ✓" >> $GITHUB_STEP_SUMMARY
           echo "- Python 3.10 ✓" >> $GITHUB_STEP_SUMMARY
           echo "- Python 3.11 ✓" >> $GITHUB_STEP_SUMMARY
           echo "- Python 3.12 ✓" >> $GITHUB_STEP_SUMMARY
+          echo "- Python 3.13 ✓" >> $GITHUB_STEP_SUMMARY
         else
           echo "❌ **Tests failed - please review logs above**" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY

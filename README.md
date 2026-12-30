@@ -97,7 +97,7 @@ The `state` folder holds the database, the logs, the failed posts in `quarantine
 
 ## Without Docker
 
-Needs Python 3.9 or newer on Linux or macOS. Settings can go in `config.yaml` (see `config.example.yaml`).
+Needs Python 3.10 or newer on Linux or macOS. Settings can go in `config.yaml` (see `config.example.yaml`).
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate

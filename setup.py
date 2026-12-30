@@ -15,7 +15,7 @@ setup(
     url="https://github.com/andrewdavis92/X-bookmark-downloader",
     packages=find_packages(where="src"),
     package_dir={"": "src"},
-    python_requires=">=3.9",
+    python_requires=">=3.10",
     install_requires=[
         "typing-extensions>=4.0.0",
         "yt-dlp>=2024.01.01",
@@ -43,7 +43,7 @@ setup(
         "Topic :: Internet",
         "License :: OSI Approved :: MIT License",
         "Programming Language :: Python :: 3",
-        "Programming Language :: Python :: 3.9",
+        "Programming Language :: Python :: 3.13",
         "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
         "Programming Language :: Python :: 3.12",
