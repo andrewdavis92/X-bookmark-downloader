@@ -69,7 +69,7 @@ class TestInstallScript:
     def test_install_creates_plist_in_target_dir(self, tmp_path):
         agents_dir = tmp_path / "LaunchAgents"
         config_path = tmp_path / "config.yaml"
-        config_path.write_text("twitter:\n  bearer_token: test\n")
+        config_path.write_text("twitter:\n  client_id: test\n")
 
         result = subprocess.run(
             ["bash", str(INSTALL_SH), "--config", str(config_path)],
@@ -85,7 +85,7 @@ class TestInstallScript:
     def test_install_replaces_config_placeholder(self, tmp_path):
         agents_dir = tmp_path / "LaunchAgents"
         config_path = tmp_path / "config.yaml"
-        config_path.write_text("twitter:\n  bearer_token: test\n")
+        config_path.write_text("twitter:\n  client_id: test\n")
 
         result = subprocess.run(
             ["bash", str(INSTALL_SH), "--config", str(config_path)],
@@ -104,7 +104,7 @@ class TestInstallScript:
     def test_install_replaces_all_placeholders(self, tmp_path):
         agents_dir = tmp_path / "LaunchAgents"
         config_path = tmp_path / "config.yaml"
-        config_path.write_text("twitter:\n  bearer_token: test\n")
+        config_path.write_text("twitter:\n  client_id: test\n")
 
         result = subprocess.run(
             ["bash", str(INSTALL_SH), "--config", str(config_path)],
@@ -125,7 +125,7 @@ class TestInstallScript:
     def test_install_generated_plist_is_valid_xml(self, tmp_path):
         agents_dir = tmp_path / "LaunchAgents"
         config_path = tmp_path / "config.yaml"
-        config_path.write_text("twitter:\n  bearer_token: test\n")
+        config_path.write_text("twitter:\n  client_id: test\n")
 
         result = subprocess.run(
             ["bash", str(INSTALL_SH), "--config", str(config_path)],
@@ -145,7 +145,7 @@ class TestInstallScript:
     def test_install_fails_without_venv(self, tmp_path, monkeypatch):
         agents_dir = tmp_path / "LaunchAgents"
         config_path = tmp_path / "config.yaml"
-        config_path.write_text("twitter:\n  bearer_token: test\n")
+        config_path.write_text("twitter:\n  client_id: test\n")
 
         # Point to a directory with no .venv
         fake_project = tmp_path / "fake_project"
@@ -177,7 +177,7 @@ class TestUninstallScript:
     def test_uninstall_removes_plist(self, tmp_path):
         agents_dir = tmp_path / "LaunchAgents"
         config_path = tmp_path / "config.yaml"
-        config_path.write_text("twitter:\n  bearer_token: test\n")
+        config_path.write_text("twitter:\n  client_id: test\n")
 
         # Install first
         result = subprocess.run(

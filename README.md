@@ -1,362 +1,151 @@
-# X-bookmark-downloader
+# X bookmark downloader
 
-A Python application that automatically downloads media from your X (Twitter) bookmarks, organizing files by creator with intelligent handling of quoted posts and robust error management.
+Saves the photos, videos and text of your X (Twitter) bookmarks into one folder per author. It runs as a small Docker container that checks for new bookmarks every few hours.
 
-## Features
+- Photos are saved at original size and videos at the best quality available.
+- When a bookmark quotes another post, that post is saved too, with a link to it.
+- Each post is saved once. If any of its files fail, the post is set aside and retried.
+- Your bookmarks on X are left alone unless you run `remove_saved`.
 
-✅ **Fetch Bookmarks** - Automatically retrieve bookmarks from X API v2  
-✅ **Download Media** - Download images with resume support and videos using yt-dlp  
-✅ **Quoted Posts** - Follow quoted posts (one level) with symlink references to original authors  
-✅ **Deduplication** - Track processed items in SQLite database to prevent reprocessing  
-✅ **Error Recovery** - Quarantine failed items for manual review and retry  
-✅ **Flexible Tracking** - Choose between bookmark removal, local logging, or hybrid tracking  
-✅ **Scheduled Execution** - Run via macOS launchd scheduler (or manual CLI)  
-✅ **Multi-source Config** - Support for YAML files, .env files, and environment variables  
+## Limits and cost
 
-## Project Status
+- X lets apps read only about your **800 most recent bookmarks**. See [Older bookmarks](#older-bookmarks) for a possible way past that.
+- X charges for its API from prepaid credit. As listed on [X's pricing page](https://docs.x.com/x-api/getting-started/pricing) in December 2026, reading your own bookmark costs $0.001 when you own the developer app, each photo or video lookup $0.005, a post by someone else $0.005 and a user $0.010. The same item is charged once per UTC day.
+- To keep that low, a run asks for bare bookmark IDs first, and stops at the first page with nothing new once everything has been read one time. Set a spending limit in the X developer console if you want a hard stop.
 
-**Phase 1: Foundation ✅ COMPLETED**
-- Project structure and Python package setup
-- Multi-source configuration system with validation
-- CLI entry point with 5 commands
-- Logging infrastructure with rotating file handlers
-- Comprehensive test suite (60+ tests)
-- GitHub Actions CI/CD pipeline
+## Set up X
 
-**Phase 2-16: In Development**
-- See [PLAN.md](PLAN.md) for full implementation roadmap
+1. Sign in at [console.x.com](https://console.x.com) **with the X account whose bookmarks you want**, and add some credit. The cheap bookmark rate only applies when the same account owns the app.
+2. Create an app, and open its user authentication settings.
+   - App permissions: **Read**, or **Read and write** if you want to try [removing saved bookmarks](#older-bookmarks)
+   - Type of app: **Web App, Automated App or Bot**
+   - Callback URI: `http://127.0.0.1:8000/callback`, exactly like that
+   - Website URL: any address you like
+3. Copy the **OAuth 2.0 Client ID** and **Client Secret**. X shows the secret only once. The bearer token and API keys are not used, because X does not allow them to read bookmarks.
 
-## Quick Start
+## Run on Kubernetes
 
-### Prerequisites
+Every change to `main` publishes `ghcr.io/andrewdavis92/x-bookmark-downloader:1.0.N`. Run it as a single-replica `Deployment` with strategy `Recreate`:
 
-- Python 3.9 or higher
-- X API v2 bearer token (elevated access required)
-- macOS (for launchd scheduling; Linux/Windows can use standard cron/Task Scheduler)
+- Supply `TWITTER_CLIENT_ID` and `TWITTER_CLIENT_SECRET` from a `Secret`.
+- Mount a local volume at `/state`, not a network share. It holds the SQLite database and the X sign-in.
+- Mount the NAS and set `BOOKMARK_DOWNLOADER_PATHS_DOWNLOADS_DIRECTORY` to a folder on it.
+- It runs as user 1000, needs a writable `/tmp`, and serves no ports.
 
-### Installation
+Sign in with `kubectl exec -it deploy/NAME -- bookmark-downloader login`, then restart the pod to start the first full download. Until then it only logs that it is not signed in.
 
-1. Clone the repository:
+## Run with Docker
+
+The NAS folder must already be mounted on the server.
+
 ```bash
-git clone https://github.com/andrewdavis92/x-bookmark-downloader.git
-cd x-bookmark-downloader
-```
-
-2. Create a virtual environment:
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-3. Install dependencies:
-```bash
-pip install -e .
-```
-
-### Configuration
-
-1. Copy and configure the example files:
-```bash
-cp config.example.yaml config.yaml
+git clone https://github.com/andrewdavis92/X-bookmark-downloader.git
+cd X-bookmark-downloader
 cp .env.example .env
+nano .env                                # client ID and secret, NAS_PATH, PUID, PGID
+mkdir state                              # run as the PUID user, on the server's own disk
+touch /path/to/nas/folder/.x-bookmarks   # the same folder as NAS_PATH
 ```
 
-2. Add your X API bearer token to `.env`:
-```bash
-TWITTER_BEARER_TOKEN=your_token_here
-```
+The `.x-bookmarks` file is a safety check. If the NAS is ever not mounted the file is missing, so the run stops instead of filling the server's disk.
 
-3. Edit `config.yaml` with your preferences:
-```yaml
-twitter:
-  bearer_token: ${TWITTER_BEARER_TOKEN}  # Read from .env
-  request_timeout: 30
-
-paths:
-  downloads_directory: ~/Documents/X-Bookmarks
-  logs_directory: ~/Library/Logs/bookmark-downloader
-
-download:
-  image_quality: high
-  video_quality: best
-  max_workers: 4
-  timeout_seconds: 600
-  retry_attempts: 3
-
-processing:
-  follow_quotes: true
-  max_quote_depth: 1
-  batch_size: 100
-
-state_management:
-  tracking_method: local_logging  # Options: local_logging, bookmark_removal, hybrid
-  retention_days: -1  # -1 for unlimited
-
-logging:
-  level: INFO
-  filename: bookmark_downloader.log
-  max_bytes: 10485760
-  backup_count: 5
-
-quarantine:
-  folder: quarantine
-```
-
-### Configuration Priority
-
-Configuration is loaded in the following priority order (highest to lowest):
-1. **Environment variables** with `BOOKMARK_DOWNLOADER_` prefix (e.g., `BOOKMARK_DOWNLOADER_DOWNLOAD_MAX_WORKERS=8`)
-2. **Direct environment variables** (e.g., `TWITTER_BEARER_TOKEN=token`)
-3. **YAML configuration file** (config.yaml or config.yml)
-4. **.env file** (python-dotenv)
-5. **Hardcoded defaults** (built into the application)
-
-## Scheduling (macOS launchd)
-
-Run the downloader automatically 3× daily (6 AM, 2 PM, 10 PM) using macOS launchd.
-
-### Install
+Build it, sign in once and try a few bookmarks:
 
 ```bash
-# Install as a launchd agent (uses .venv/bin/python3 and config.yaml by default)
-bash schedule/install.sh
-
-# Install with a custom config path
-bash schedule/install.sh --config /path/to/config.yaml
+docker compose build
+docker compose run --rm bookmark-downloader login
+docker compose run --rm bookmark-downloader verify_setup
+docker compose run --rm bookmark-downloader download --limit 5
 ```
 
-### Verify
+`login` prints an address to open in a browser on any computer. After you approve, the browser lands on a page that does not load. Copy its full address and paste it into the terminal within about 30 seconds.
+
+If the files look right, start it for good:
 
 ```bash
-launchctl list | grep bookmark-downloader
+docker compose up -d
+docker compose logs -f
 ```
 
-### Run immediately
+It then runs every `INTERVAL_HOURS` and comes back after a reboot. If the server can start Docker before the NAS is mounted, recreate the container once the NAS is up (`docker compose up -d --force-recreate`), because a container keeps the folder it saw when it started.
 
-After installation, trigger a run without waiting for the next scheduled time:
+To update: `git pull && docker compose up -d --build`.
+
+## Commands
+
+Run these as `docker compose run --rm bookmark-downloader COMMAND`. Only one download can run at a time.
+
+| Command | What it does |
+|---|---|
+| `login` | Signs in to X. Needed once, or if the sign-in is revoked |
+| `verify_setup` | Checks the sign-in and both folders |
+| `download` | Saves new bookmarks once |
+| `download --limit 5` | Stops after 5 new posts |
+| `download --dry-run` | Lists new bookmarks without saving them. X still charges for the lookup |
+| `download --full` | Reads every page, not only up to the first with nothing new |
+| `serve` | Downloads and retries failures on a schedule. This is what the container runs |
+| `remove_saved --limit 20` | Removes your oldest listed bookmarks from X, if their files are saved. See below |
+| `retry_quarantine` | Retries all failed posts now |
+| `show_stats` | Shows totals |
+| `clear_cache` | Forgets posts saved over 90 days ago. A later `--full` run would fetch and pay for them again |
+
+## Older bookmarks
+
+X reportedly keeps older bookmarks but lists only the newest 800 or so. Removing listed ones may bring older ones into view. X does not document this and we have not confirmed it, so try a small batch first.
 
 ```bash
-launchctl start com.user.bookmark-downloader
+docker compose stop
+docker compose run --rm bookmark-downloader login --allow-removal
+docker compose run --rm bookmark-downloader download
+docker compose run --rm bookmark-downloader remove_saved --limit 20 --dry-run
+docker compose run --rm bookmark-downloader remove_saved --limit 20
+docker compose run --rm bookmark-downloader download
 ```
 
-### View logs
+If the last command saves about 20 posts you had not seen before, it works, and you can repeat the last two with a larger limit. If it saves none, stop there. Start the schedule again with `docker compose up -d`.
 
-> **Note:** launchd log output always goes to `~/Library/Logs/bookmark-downloader/` regardless of `logs_directory` in your config file.
+- A bookmark is only removed if its text and all its media are in the NAS folder. Posts that failed are kept.
+- Removing cannot be undone in place. You can bookmark a post again from the link in its text file, but it then counts as new.
+- X charges $0.005 for each removal, plus $0.001 for each bookmark listed while finding them.
+- The X app needs **Read and write** permission for this.
+
+## What gets saved
+
+```
+@alice/
+  1234567890.txt              text, date, link and list of files
+  1234567890_1.jpg
+  1234567890_2.mp4
+  1234567890_quoted_1.link    points to the text file of the quoted post
+  _metadata.json
+@bob/
+  9876543210.txt              the post that alice quoted
+  9876543210_1.jpg
+```
+
+The `.link` file is a symlink, or a text file holding the path if the NAS does not support symlinks.
+
+The `state` folder holds the database, the logs, the failed posts in `quarantine`, and `token.json`, which gives read access to your X account. Keep that folder private and on a local disk.
+
+## Without Docker
+
+Needs Python 3.10 or newer on Linux or macOS. Settings can go in `config.yaml` (see `config.example.yaml`).
 
 ```bash
-# Standard output (download progress, stats)
-tail -f ~/Library/Logs/bookmark-downloader/launchd.out.log
-
-# Standard error (warnings, errors)
-tail -f ~/Library/Logs/bookmark-downloader/launchd.err.log
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e .
+cp .env.example .env && cp config.example.yaml config.yaml
+bookmark-downloader login
+bookmark-downloader download
 ```
 
-### Uninstall
-
-```bash
-bash schedule/uninstall.sh
-```
-
-### Change the schedule
-
-Edit `schedule/com.user.bookmark-downloader.plist`, update the `StartCalendarInterval` hours, then re-run `bash schedule/install.sh`.
-
-## Usage
-
-```bash
-# Download bookmarks (main functionality)
-python -m bookmark_downloader download
-
-# Verify setup and configuration
-python -m bookmark_downloader verify_setup
-
-# Show download statistics
-python -m bookmark_downloader show_stats
-
-# Retry failed downloads from quarantine
-python -m bookmark_downloader retry_quarantine
-
-# Clear local cache
-python -m bookmark_downloader clear_cache
-
-# Show help
-python -m bookmark_downloader --help
-```
-
-## File Organization
-
-Downloaded media is organized by creator username:
-
-```
-~/Documents/X-Bookmarks/
-├── @username1/
-│   ├── 1234567890_1.jpg        # First media from post
-│   ├── 1234567890_2.mp4        # Second media from post
-│   ├── 1234567890.txt          # Post content/metadata
-│   ├── 1234567891_1.jpg        # Another post's media
-│   └── 1234567891.txt
-│
-└── @username2/
-    ├── 9876543210_1.jpg
-    └── 9876543210.txt
-```
-
-### Quoted Post Handling
-
-When a post contains a quote of another post, the media is organized under the original author's directory with a symlink reference from the quoting post:
-
-```
-~/Documents/X-Bookmarks/
-├── @original_author/
-│   ├── 5555555555_1.jpg        # Quoted post's media
-│   └── 5555555555.txt
-│
-└── @quoter/
-    ├── 1111111111_1.jpg
-    ├── 1111111111.txt
-    └── 1111111111_quoted_0.link  # Symlink to quoted post
-```
-
-## Database Schema
-
-State is tracked in SQLite (state.db) with the following schema:
-
-```sql
-CREATE TABLE bookmarks (
-    id INTEGER PRIMARY KEY,
-    tweet_id TEXT UNIQUE NOT NULL,
-    author_username TEXT NOT NULL,
-    download_status TEXT NOT NULL,  -- processing, completed, failed, quarantined
-    attempted_at TIMESTAMP,
-    completed_at TIMESTAMP,
-    error_message TEXT,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE INDEX idx_status ON bookmarks(download_status);
-CREATE INDEX idx_author ON bookmarks(author_username);
-CREATE INDEX idx_tweet_id ON bookmarks(tweet_id);
-```
-
-## Testing
-
-Run the test suite:
-
-```bash
-# Run all tests
-pytest tests/ -v
-
-# Run with coverage report
-pytest tests/ -v --cov=src/bookmark_downloader --cov-report=html
-
-# Run specific test file
-pytest tests/test_config.py -v
-
-# Run specific test
-pytest tests/test_config.py::TestConfigDefaults::test_defaults_exist -v
-```
-
-The test suite includes:
-- **test_config.py** (26 tests): Configuration loading, validation, and path resolution
-- **test_main.py** (26 tests): CLI commands and argument parsing
-- **test_logger.py** (8 tests): Logging infrastructure and rotating file handlers
-
-## Logging
-
-Logs are written to the configured logs directory with automatic rotation:
-- **File rotation**: 10MB per file, keeping 5 backups
-- **Log levels**: DEBUG, INFO, WARNING, ERROR, CRITICAL
-- **Console output**: Formatted with timestamps
-- **File output**: Detailed logging with module names
+On macOS, `bash schedule/install.sh` runs it at 6 AM, 2 PM and 10 PM through launchd, and `bash schedule/uninstall.sh` removes that.
 
 ## Development
 
-### Project Structure
-
-```
-X-bookmark-downloader/
-├── src/bookmark_downloader/          # Main package
-│   ├── config.py                     # Configuration management
-│   ├── main.py                       # CLI entry point
-│   ├── api/                          # X API integration (Phase 2)
-│   ├── download/                     # Media downloading (Phase 4)
-│   ├── processing/                   # Post processing (Phase 5-6)
-│   ├── storage/                      # File storage (Phase 3, 6)
-│   └── utils/                        # Utilities
-├── tests/                            # Test suite
-├── schedule/                         # macOS launchd config (Phase 12)
-└── PLAN.md                           # Complete implementation roadmap
-```
-
-### Running Tests Locally
-
 ```bash
-# Install test dependencies
-pip install pytest pytest-cov
-
-# Run tests with coverage
-PYTHONPATH=src pytest tests/ -v --cov=src/bookmark_downloader
-
-# Generate HTML coverage report
-PYTHONPATH=src pytest tests/ --cov=src/bookmark_downloader --cov-report=html
+pip install -r requirements.txt
+pytest
 ```
 
-### Code Quality
-
-The project uses:
-- **flake8** for linting (non-blocking)
-- **mypy** for type checking (non-blocking)
-- **pytest** for testing (required)
-
-Code quality checks run automatically on GitHub Actions for all pushes to `main`, `claude/**`, `feature/**`, and `bugfix/**` branches.
-
-## Architecture
-
-See [PLAN.md](PLAN.md) for detailed architecture documentation including:
-- High-level system design
-- Module specifications
-- Implementation phases
-- Database schema
-- Error handling strategy
-- Edge case documentation
-
-## Configuration Changes from Plan
-
-During Phase 1 implementation, the following changes were made to the initial plan:
-
-1. **YAML-only configuration**: Removed JSON configuration support to simplify implementation
-2. **Default retention**: Changed retention_days default from 90 to -1 (unlimited) for safer default behavior
-3. **Environment variable loading**: Enhanced .env file loading to use standard locations
-4. **Configuration validation**: Added comprehensive validation with clear error messages
-
-## Next Phase: API Integration (Phase 2)
-
-The next phase will implement:
-- X API v2 client with OAuth 2.0 authentication
-- Bookmark fetching with pagination
-- Rate limit handling and exponential backoff
-- API response parsing and media extraction
-
-See [PLAN.md](PLAN.md#phase-2-api-integration--authentication) for details.
-
-## Contributing
-
-This is a personal project but contributions are welcome. Please:
-1. Create a feature branch (`feature/description`)
-2. Make your changes with clear commit messages
-3. Add tests for new functionality
-4. Ensure all tests pass and linting checks succeed
-
-## License
-
-[Add your chosen license here]
-
-## Support
-
-For issues, questions, or feature requests, please see [PLAN.md](PLAN.md) for the complete project roadmap and architecture.
-
----
-
-**Last Updated**: Phase 1 Complete  
-**Current Focus**: Phase 2 - API Integration & Authentication
+`tests/test_end_to_end.py` runs the whole app against `tests/fake_x.py`, a local stand-in for X. [PLAN.md](PLAN.md) is the original design and is kept for history; where the two differ, this file is right.

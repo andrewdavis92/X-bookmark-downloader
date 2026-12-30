@@ -22,12 +22,18 @@ class Config:
     # Default values
     DEFAULTS: ClassVar[Dict[str, Any]] = {
         "twitter": {
-            "bearer_token": None,
+            "client_id": None,
+            "client_secret": None,
+            "redirect_uri": "http://127.0.0.1:8000/callback",
+            "api_base_url": "https://api.x.com",
             "request_timeout": 30,
         },
         "paths": {
             "downloads_directory": "~/Documents/X-Bookmarks",
             "logs_directory": "~/Library/Logs/bookmark-downloader",
+            # Refuse to run unless this file exists in downloads_directory. Guards
+            # against filling the local disk when a network share is not mounted.
+            "marker_file": None,
         },
         "download": {
             "image_quality": "high",
@@ -38,13 +44,9 @@ class Config:
         },
         "processing": {
             "follow_quotes": True,
-            "max_quote_depth": 1,
-            "batch_size": 100,
         },
         "state_management": {
             "database_file": "state.db",
-            "tracking_method": "local_logging",  # local_logging, bookmark_removal, or hybrid
-            "retention_days": -1,  # -1 for unlimited, positive number for days
         },
         "logging": {
             "level": "INFO",
@@ -54,6 +56,10 @@ class Config:
         },
         "quarantine": {
             "folder": "quarantine",
+            "max_retries": 5,  # automatic retries per post in 'serve'
+        },
+        "schedule": {
+            "interval_hours": 6,
         },
     }
 
@@ -127,8 +133,8 @@ class Config:
         """Load configuration from environment variables.
 
         Supports two formats:
-        1. BOOKMARK_DOWNLOADER_SECTION_KEY (e.g., BOOKMARK_DOWNLOADER_TWITTER_BEARER_TOKEN)
-        2. Direct variables from .env (e.g., TWITTER_BEARER_TOKEN)
+        1. BOOKMARK_DOWNLOADER_SECTION_KEY (e.g., BOOKMARK_DOWNLOADER_LOGGING_LEVEL)
+        2. TWITTER_CLIENT_ID and TWITTER_CLIENT_SECRET
         """
         env_config: Dict[str, Any] = {}
 
@@ -148,11 +154,11 @@ class Config:
                             env_config[section][field] = Config._coerce(value)
                         break
 
-        # Also check for direct environment variables from .env
-        if "TWITTER_BEARER_TOKEN" in os.environ:
-            if "twitter" not in env_config:
-                env_config["twitter"] = {}
-            env_config["twitter"]["bearer_token"] = os.environ["TWITTER_BEARER_TOKEN"]
+        # Credentials, taken as-is so that an all-digit value stays a string
+        for field in ("client_id", "client_secret"):
+            value = os.environ.get(f"TWITTER_{field.upper()}")
+            if value:
+                env_config.setdefault("twitter", {})[field] = value
 
         return Config._deep_merge(config, env_config)
 
@@ -200,19 +206,6 @@ class Config:
 
     def _validate_config(self) -> None:
         """Validate configuration values."""
-        # Validate required fields
-        if not self.config.get("twitter", {}).get("bearer_token"):
-            raise ValueError("TWITTER_BEARER_TOKEN not set. Set via .env or config file.")
-
-        # Validate tracking method
-        tracking_method = self.config.get("state_management", {}).get("tracking_method")
-        valid_methods = {"local_logging", "bookmark_removal", "hybrid"}
-        if tracking_method not in valid_methods:
-            raise ValueError(
-                f"Invalid tracking_method: {tracking_method}. "
-                f"Must be one of: {valid_methods}"
-            )
-
         # Validate log level
         log_level = self.config.get("logging", {}).get("level", "").upper()
         valid_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
@@ -256,6 +249,10 @@ class Config:
         # Otherwise, place in logs directory
         return logs_dir / db_file
 
+    def get_token_path(self) -> Path:
+        """Get the path of the saved X sign-in."""
+        return self.get_logs_dir() / "token.json"
+
     def get_quarantine_dir(self) -> Path:
         """Get the quarantine directory."""
         quarantine_folder = self.config["quarantine"]["folder"]
@@ -287,9 +284,8 @@ class Config:
     def __repr__(self) -> str:
         """String representation of config (without sensitive data)."""
         safe_config = self._deep_copy(self.config)
-        # Mask bearer token
-        if safe_config.get("twitter", {}).get("bearer_token"):
-            safe_config["twitter"]["bearer_token"] = "***MASKED***"
+        if safe_config.get("twitter", {}).get("client_secret"):
+            safe_config["twitter"]["client_secret"] = "***MASKED***"
         return f"Config({safe_config})"
 
 

@@ -18,6 +18,7 @@ def download_video(url: str, dest_path: Path, tweet_id: str, timeout: int = 600)
         "noplaylist": True,
         "socket_timeout": timeout,
         "quiet": True,
+        "noprogress": True,
         "no_warnings": True,
     }
     try:

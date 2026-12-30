@@ -48,6 +48,7 @@ def test_database_creates_all_tables(db):
     # sqlite_sequence is automatically created by SQLite for AUTOINCREMENT tables
     tables.discard("sqlite_sequence")
     assert tables == {
+        "app_state",
         "bookmarks",
         "media_files",
         "processing_history",

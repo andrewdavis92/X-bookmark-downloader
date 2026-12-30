@@ -119,7 +119,12 @@ class LocalStorage:
 
         quoted_folder = self._sanitize_username(quoted_username)
         target = Path("..") / quoted_folder / f"{quoted_post_id}.txt"
-        link_path.symlink_to(target)
+        try:
+            link_path.symlink_to(target)
+        except (OSError, NotImplementedError) as e:
+            # Many SMB shares cannot hold symlinks, so write the path as text
+            logger.debug("No symlink support at %s (%s), writing a text link", link_path, e)
+            link_path.write_text(f"{target}\n", encoding="utf-8")
         logger.debug("Created symlink %s -> %s", link_path, target)
         return link_path
 

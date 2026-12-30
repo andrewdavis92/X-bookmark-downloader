@@ -1,5 +1,9 @@
 # X Bookmark Downloader - Implementation Plan
 
+> **Historical document.** This is the original design. The current app differs: it runs in Docker on a
+> server, signs in with OAuth 2.0 only, calls the X API directly rather than through a library, and does
+> not remove bookmarks. See [README.md](README.md).
+
 ## Table of Contents
 1. [Project Overview](#project-overview)
 2. [Requirements & Scope](#requirements--scope)
